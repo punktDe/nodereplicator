@@ -9,6 +9,8 @@ namespace PunktDe\NodeReplicator\Replicator;
  */
 
 use Neos\ContentRepository\Domain\Model\NodeInterface;
+use Neos\ContentRepository\Domain\Service\ContentDimensionCombinator;
+use Neos\ContentRepository\Domain\Service\ContextFactoryInterface;
 use Neos\ContentRepository\Exception\NodeException;
 use Neos\Flow\Annotations as Flow;
 use Neos\Flow\Log\Utility\LogEnvironment;
@@ -26,6 +28,18 @@ class NodeReplicator
      * @var LoggerInterface
      */
     protected $logger;
+
+    /**
+     * @Flow\Inject
+     * @var ContentDimensionCombinator
+     */
+    protected $contentDimensionCombinator;
+
+    /**
+     * @Flow\Inject
+     * @var ContextFactoryInterface
+     */
+    protected $contextFactory;
 
     public function createNodeVariants(NodeInterface $node, bool $createHidden = false): void
     {
@@ -107,11 +121,31 @@ class NodeReplicator
         // with an autocreated child node in the content collection. As the content collection in the new dimension is not persisted at
         // this point, getParent() on the autocreated child node will return null. As this only happens when copying a document to another
         // dimension, there is no need to replicate anything in this moment.
-        if ($node->getParent() === null) {
+        $parent = $node->getParent();
+        if ($parent === null) {
             return [];
         }
 
-        return $node->getParent()->getOtherNodeVariants();
+        if ($parent->getDimensions() !== []) {
+            return $parent->getOtherNodeVariants();
+        }
+
+        // The parent has no dimension values (e.g. "/sites" for site nodes), so it has no variants.
+        // It is part of every dimension though, so we use it in the context of all other dimension combinations.
+        $parentVariants = [];
+        foreach ($this->contentDimensionCombinator->getAllAllowedCombinations() as $dimensions) {
+            if ($dimensions === [] || $dimensions == $node->getContext()->getDimensions()) {
+                continue;
+            }
+            $contextProperties = $node->getContext()->getProperties();
+            $contextProperties['dimensions'] = $dimensions;
+            unset($contextProperties['targetDimensions']);
+            $parentVariant = $this->contextFactory->create($contextProperties)->getNodeByIdentifier($parent->getIdentifier());
+            if ($parentVariant !== null) {
+                $parentVariants[] = $parentVariant;
+            }
+        }
+        return $parentVariants;
     }
 
     /**
